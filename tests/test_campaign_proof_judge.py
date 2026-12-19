@@ -2,7 +2,7 @@
 
 These tests mock the `genlayer` SDK module so the contract logic can run
 under plain CPython. They verify contract behaviour (validation, gates,
-verdict storage, validator comparison), NOT GenVM consensus or a live
+verdict storage, equivalence comparison), NOT GenVM consensus or a live
 deployment.
 
 Run from the repository root:
@@ -63,17 +63,27 @@ def _identity_decorator(fn):
     return fn
 
 
-def _run_nondet_unsafe(leader_fn, validator_fn):
-    leader_result = leader_fn()
-    if not validator_fn(_Return(leader_result)):
+def _prompt_comparative(fn, principle):
+    """Simulate prompt_comparative: run twice, compare decision fields."""
+    import json as _json
+    leader = _json.loads(fn())
+    mine = _json.loads(fn())
+    if leader["verdict"] != mine["verdict"]:
         raise Exception("validator disagreed with leader")
-    return leader_result
+    if leader["mention_ok"] != mine["mention_ok"]:
+        raise Exception("validator disagreed with leader")
+    if leader["link_ok"] != mine["link_ok"]:
+        raise Exception("validator disagreed with leader")
+    if abs(leader["score"] - mine["score"]) > 15:
+        raise Exception("validator disagreed with leader")
+    return _json.dumps(leader)
 
 
 def _exec_prompt(prompt, response_format=None):
+    import json as _json
     if not STATE.llm_replies:
         raise AssertionError("exec_prompt called with no queued reply")
-    return STATE.llm_replies.pop(0)
+    return _json.dumps(STATE.llm_replies.pop(0))
 
 
 def _render(url, mode="text"):
@@ -96,17 +106,20 @@ def install_genlayer_mock():
     vm_mod = types.SimpleNamespace(
         UserError=_UserError,
         Return=_Return,
-        run_nondet_unsafe=_run_nondet_unsafe,
     )
+    eq_mod = types.SimpleNamespace(prompt_comparative=_prompt_comparative)
     nondet_mod = types.SimpleNamespace(
         exec_prompt=_exec_prompt,
         web=types.SimpleNamespace(render=_render),
     )
 
     gl.contract = contract_mod
+    gl.TreeMap = TreeMap
+    gl.DynArray = DynArray
     gl.storage = storage_mod
     gl.public = public_mod
     gl.vm = vm_mod
+    gl.eq_principle = eq_mod
     gl.nondet = nondet_mod
     class _Message:
         @property
@@ -163,9 +176,7 @@ class CampaignProofJudgeTest(unittest.TestCase):
         # Storage containers are zero-initialized by GenVM on-chain;
         # initialize them explicitly under the mock.
         self.judge.campaigns = TreeMap()
-        self.judge.campaign_ids = DynArray()
         self.judge.submissions = TreeMap()
-        self.judge.submission_ids = DynArray()
         self.judge.create_campaign(
             "introduce-1",
             "Introduce AllWeb3",
@@ -299,8 +310,8 @@ class CampaignProofJudgeTest(unittest.TestCase):
     def test_views_for_unknown_ids(self):
         self.assertEqual(self.judge.get_campaign("nope"), {})
         self.assertEqual(self.judge.get_submission("nope"), {})
-        self.assertEqual(self.judge.get_campaign_ids(), ["introduce-1"])
-        self.assertEqual(self.judge.get_submission_ids(), ["sub-1"])
+        self.assertEqual(self.judge.get_campaign_ids(), {"ids": ["introduce-1"]})
+        self.assertEqual(self.judge.get_submission_ids(), {"ids": ["sub-1"]})
 
 
 if __name__ == "__main__":
